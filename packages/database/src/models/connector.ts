@@ -748,22 +748,27 @@ export class ConnectorModel {
    * a private connector read by someone else, another agent's row. The
    * projection is a mirror of that row, and serving it would resurrect the
    * very connection the run is not allowed to use. A mirror belongs to a
-   * Composio row of its identifier, in any visibility, that:
+   * Composio row, in any visibility, that:
    *
    * - runs the same account as the same Composio entity
    *   (`linkedByUserId`, else the row creator — what the runtime passes to
-   *   Composio), whatever agent it is bound to; or
-   * - is a base row created or linked by the mirror's entity: that user
-   *   connected this app again, so the account still in the projection is
-   *   the connection's past (a reconnect not finished yet), not a legacy
-   *   connection to hand to the workspace.
+   *   Composio), under any identifier and whatever agent it is bound to; or
+   * - is a base row of the mirror's identifier created or linked by the
+   *   mirror's entity: that user connected this app again, so the account
+   *   still in the projection is the connection's past (a reconnect not
+   *   finished yet), not a legacy connection to hand to the workspace.
    *
    * Both tests rest on server-owned attribution. The identifier, and an
    * account id alone, prove nothing: any member can add a private connector
    * of a supported identifier without passing the shared connector policy,
    * and write any account id into its metadata (every member reads the
    * projection's account ids), and that row must not take a teammate's
-   * legacy connection away from the rest of the workspace.
+   * legacy connection away from the rest of the workspace. Nor can the
+   * projection's own identifier be trusted: a member can file a projection
+   * row under any app, copying a teammate's account and entity, and the
+   * runtime hands Composio only those two — so the account test spans every
+   * identifier, or a privatized connection filed under another app would
+   * pass as legacy.
    */
   pickLegacyComposioMirrors = async <T extends ComposioPluginMirror>(
     mirrors: T[],
@@ -777,12 +782,13 @@ export class ConnectorModel {
       ? eq(userConnectors.workspaceId, workspaceId)
       : and(eq(userConnectors.userId, this.userId), isNull(userConnectors.workspaceId));
 
+    const accountId = sql<
+      string | null
+    >`${userConnectors.metadata} -> 'composio' ->> 'connectedAccountId'`;
     const rows = await this.db
       .select({
         agentId: userConnectors.agentId,
-        connectedAccountId: sql<
-          string | null
-        >`${userConnectors.metadata} -> 'composio' ->> 'connectedAccountId'`,
+        connectedAccountId: accountId,
         identifier: userConnectors.identifier,
         linkedByUserId: sql<
           string | null
@@ -793,17 +799,20 @@ export class ConnectorModel {
       .where(
         and(
           scope,
-          inArray(userConnectors.identifier, [...new Set(mirrors.map((m) => m.identifier))]),
-          sql`COALESCE(${userConnectors.metadata} -> 'composio' ->> 'connectedAccountId', '') <> ''`,
+          or(
+            inArray(userConnectors.identifier, [...new Set(mirrors.map((m) => m.identifier))]),
+            inArray(accountId, [...new Set(mirrors.map((m) => m.connectedAccountId))]),
+          ),
+          sql`COALESCE(${accountId}, '') <> ''`,
         ),
       );
 
     const isMirrorOf = (mirror: ComposioPluginMirror, row: (typeof rows)[number]) =>
-      row.identifier === mirror.identifier &&
-      ((row.connectedAccountId === mirror.connectedAccountId &&
+      (row.connectedAccountId === mirror.connectedAccountId &&
         (row.linkedByUserId ?? row.userId) === mirror.ownerUserId) ||
-        (!row.agentId &&
-          (row.userId === mirror.ownerUserId || row.linkedByUserId === mirror.ownerUserId)));
+      (row.identifier === mirror.identifier &&
+        !row.agentId &&
+        (row.userId === mirror.ownerUserId || row.linkedByUserId === mirror.ownerUserId));
 
     return mirrors.filter((mirror) => !rows.some((row) => isMirrorOf(mirror, row)));
   };

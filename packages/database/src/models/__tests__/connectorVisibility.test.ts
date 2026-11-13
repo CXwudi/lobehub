@@ -571,6 +571,34 @@ describe('connector visibility — legacy Composio projection', () => {
     expect(await legacyFor(mate)).toEqual([]);
   });
 
+  it('withholds a private connection copied into a projection row of another app', async () => {
+    // ROOT CAUSE:
+    //
+    // Only connector rows of the mirror's identifier were compared, and every
+    // member can write a projection row under any app. Copying a teammate's
+    // privatized account and entity under another identifier made it pass as
+    // a legacy connection, and Composio runs any tool on it.
+    await insertConnector({
+      identifier: 'gmail',
+      metadata: composio('acc-legacy', owner),
+      visibility: 'private',
+    });
+    const forged = { ...legacy, identifier: 'notion' };
+
+    expect(
+      await new ConnectorModel(serverDB, mate, workspaceId).pickLegacyComposioMirrors([forged]),
+    ).toEqual([]);
+    // Another app's account, or the same account under another entity, is not
+    // this connection.
+    const unrelated = [
+      { ...forged, connectedAccountId: 'acc-other' },
+      { ...forged, ownerUserId: mate },
+    ];
+    expect(
+      await new ConnectorModel(serverDB, mate, workspaceId).pickLegacyComposioMirrors(unrelated),
+    ).toEqual(unrelated);
+  });
+
   it('withholds the mirror of an account an agent row now runs', async () => {
     await insertConnector({
       agentId: workspaceAgent,
